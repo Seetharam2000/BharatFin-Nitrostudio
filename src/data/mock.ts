@@ -226,6 +226,8 @@ export const mockApplications = new Map<string, Application>([
       loanAmount: 500000,
       status: 'pending',
       createdAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+      applicationType: 'joint',
+      coApplicantUserIds: ['user_002'],
       serviceabilityResult: {
         userId: 'user_001',
         monthlyIncome: 100000,

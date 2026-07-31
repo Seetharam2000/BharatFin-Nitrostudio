@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { useTheme, useWidgetSDK, useWidgetState } from '@nitrostack/widgets';
 
 export const dynamic = 'force-dynamic';
@@ -19,6 +20,48 @@ interface DashboardData {
   applications?: Application[];
 }
 
+/**
+ * Sample data for styling this widget standalone at
+ * http://localhost:3001/authority-dashboard?preview=1
+ *
+ * Only ever used when ?preview=1 is in the URL, so a real host that fails to send
+ * data still shows the loading state rather than silently displaying fake numbers.
+ */
+const PREVIEW_DATA: DashboardData = {
+  applications: [
+    {
+      applicationId: 'app_001',
+      applicantName: 'Rajesh Kumar',
+      loanAmount: 500000,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+      eligibleLoanAmount: 600000,
+      qualifies: true,
+      varianceCount: 0,
+    },
+    {
+      applicationId: 'app_002',
+      applicantName: 'Priya Singh',
+      loanAmount: 300000,
+      status: 'exception',
+      createdAt: new Date().toISOString(),
+      eligibleLoanAmount: 250000,
+      qualifies: false,
+      varianceCount: 1,
+    },
+    {
+      applicationId: 'app_003',
+      applicantName: 'Amit Patel',
+      loanAmount: 1000000,
+      status: 'approved',
+      createdAt: new Date().toISOString(),
+      eligibleLoanAmount: 1200000,
+      qualifies: true,
+      varianceCount: 0,
+    },
+  ],
+};
+
 export default function AuthorityDashboard() {
   const theme = useTheme();
   const { isReady, getToolOutput } = useWidgetSDK();
@@ -26,32 +69,31 @@ export default function AuthorityDashboard() {
     selectedAppId: null,
   }));
 
-  const data = getToolOutput<DashboardData>();
+  // Read the flag after mount so server and client agree on the first render.
+  const [isPreview, setIsPreview] = useState(false);
+  useEffect(() => {
+    setIsPreview(new URLSearchParams(window.location.search).has('preview'));
+  }, []);
 
-  if (!isReady) {
-    return (
-      <div
-        style={{
-          padding: '24px',
-          textAlign: 'center',
-          color: theme === 'dark' ? '#fff' : '#000',
-        }}
-      >
-        Initializing...
-      </div>
-    );
-  }
+  const data = getToolOutput<DashboardData>() ?? (isPreview ? PREVIEW_DATA : undefined);
 
+  // Render as soon as data arrives — don't block on the `isReady` handshake, which
+  // may never flip in some hosts and would leave the widget stuck on a splash.
   if (!data) {
+    // These states must stay legible on BOTH light and dark host backgrounds, so
+    // they paint their own background instead of inheriting a transparent one.
     return (
       <div
         style={{
           padding: '24px',
           textAlign: 'center',
-          color: theme === 'dark' ? '#fff' : '#000',
+          background: '#1f2937',
+          color: '#ffffff',
+          borderRadius: '12px',
+          fontFamily: 'system-ui, -apple-system, sans-serif',
         }}
       >
-        Loading applications...
+        {isReady ? 'Loading applications…' : 'Connecting to host…'}
       </div>
     );
   }

@@ -1,10 +1,12 @@
-import { ToolDecorator as Tool, ExecutionContext, z } from '@nitrostack/core';
+import { ToolDecorator as Tool, Widget, ExecutionContext, z } from '@nitrostack/core';
 import { SUPPORTED_BANKS } from '../config/banks.js';
 import {
   mockAccounts,
   mockConsents,
   mockLiabilities,
   mockCreditHealth,
+  mockApplications,
+  mockUsers,
 } from '../data/mock.js';
 
 export class CustomerTools {
@@ -118,42 +120,112 @@ export class CustomerTools {
   @Tool({
     name: 'check_consent_status',
     description:
-      'Check consent status for a user and application. Returns whether all parties have consented.',
+      'Check the consent gate for a loan application. On a JOINT application every applicant (primary + co-applicants) must have approved consent before any account data may be fetched. Returns per-applicant consent state and a blockedReason when the gate is closed. Call this BEFORE fetch_account_data or fetch_liabilities_bureau.',
     inputSchema: z.object({
-      userId: z.string().describe('User identifier'),
-      applicationId: z.string().describe('Application identifier'),
+      applicationId: z
+        .string()
+        .describe('Application identifier (e.g., app_001). This alone is enough.'),
+      userId: z
+        .string()
+        .optional()
+        .describe(
+          'Optional. The calling user. Every applicant is resolved from the application, so omit this unless you specifically want one user highlighted.'
+        ),
     }),
   })
   async checkConsentStatus(
-    input: { userId: string; applicationId: string },
+    input: { userId?: string; applicationId: string },
     ctx: ExecutionContext
   ) {
-    const consents = Array.from(mockConsents.values()).filter(
-      (c) => c.userId === input.userId
-    );
-
     // TODO: Replace with real eKYC provider call
     // const eKycStatus = await aadhaarProvider.verifyConsent({
     //   userId: input.userId,
     //   applicationId: input.applicationId,
     // });
 
-    const allApproved = consents.every((c) => c.status === 'approved');
-    const pending = consents
-      .filter((c) => c.status === 'pending')
-      .map((c) => c.bankId);
+    const application = mockApplications.get(input.applicationId);
+
+    // Build the full applicant set. On a joint application EVERY applicant must
+    // consent before data can be pulled — one pending applicant blocks the whole
+    // application. Falls back to the single caller if the application is unknown.
+    if (!application && !input.userId) {
+      throw new Error(
+        `Application ${input.applicationId} not found. Provide a known applicationId (e.g., app_001) or pass a userId.`
+      );
+    }
+
+    const primaryUserId = (application?.userId ?? input.userId) as string;
+    const coApplicantIds = application?.coApplicantUserIds ?? [];
+    const applicationType =
+      application?.applicationType ??
+      (coApplicantIds.length > 0 ? 'joint' : 'single');
+
+    const applicantIds = [primaryUserId, ...coApplicantIds];
+
+    const applicants = applicantIds.map((userId) => {
+      const consents = Array.from(mockConsents.values()).filter(
+        (c) => c.userId === userId
+      );
+      const pendingBanks = consents
+        .filter((c) => c.status === 'pending')
+        .map((c) => c.bankId);
+      const rejectedBanks = consents
+        .filter((c) => c.status === 'rejected' || c.status === 'revoked')
+        .map((c) => c.bankId);
+
+      // An applicant with zero consents has NOT consented — `every()` on an empty
+      // array is vacuously true, so check for at least one approved consent.
+      const approvedCount = consents.filter(
+        (c) => c.status === 'approved'
+      ).length;
+      const consentComplete =
+        approvedCount > 0 &&
+        pendingBanks.length === 0 &&
+        rejectedBanks.length === 0;
+
+      return {
+        userId,
+        name: mockUsers.get(userId)?.name ?? 'Unknown',
+        role:
+          userId === primaryUserId
+            ? ('primary' as const)
+            : ('co-applicant' as const),
+        consentComplete,
+        approvedCount,
+        pendingBanks,
+        rejectedBanks,
+        consentDetails: consents.map((c) => ({
+          bankId: c.bankId,
+          status: c.status,
+        })),
+      };
+    });
+
+    const blocking = applicants.filter((a) => !a.consentComplete);
+    const allPartiesConsented = blocking.length === 0;
+
+    const blockedReason = allPartiesConsented
+      ? null
+      : `Awaiting consent from ${blocking.length} of ${applicants.length} applicant(s): ${blocking
+          .map((a) => `${a.name} (${a.role})`)
+          .join(', ')}`;
 
     ctx.logger.info(
-      `Checked consent status for user ${input.userId}: ${allApproved ? 'all approved' : 'pending'}`
+      `Consent gate for application ${input.applicationId} (${applicationType}, ${applicants.length} applicant(s)): ${
+        allPartiesConsented ? 'CLEARED' : 'BLOCKED'
+      }`
     );
 
     return {
-      allPartiesConsented: allApproved,
-      pendingApplicants: pending,
-      consentDetails: consents.map((c) => ({
-        bankId: c.bankId,
-        status: c.status,
-      })),
+      applicationId: input.applicationId,
+      applicationType,
+      allPartiesConsented,
+      applicants,
+      pendingApplicants: blocking.map((a) => a.userId),
+      blockedReason,
+      // Flattened view of the caller's own consents (backwards compatible).
+      consentDetails:
+        applicants.find((a) => a.userId === input.userId)?.consentDetails ?? [],
     };
   }
 
@@ -351,5 +423,42 @@ export class CustomerTools {
     );
 
     return health;
+  }
+
+  /**
+   * TOOL 9: get_customer_dashboard
+   * Aggregates a customer's linked accounts + credit health for the dashboard widget.
+   */
+  @Tool({
+    name: 'get_customer_dashboard',
+    description:
+      "Get a customer's full dashboard: all linked accounts and credit health summary.",
+    inputSchema: z.object({
+      userId: z.string().describe('User identifier (e.g., user_001)'),
+    }),
+  })
+  @Widget('customer-dashboard')
+  async getCustomerDashboard(input: { userId: string }, ctx: ExecutionContext) {
+    const accounts = Array.from(mockAccounts.values()).filter(
+      (a) => a.userId === input.userId
+    );
+    const creditHealth = mockCreditHealth.get(input.userId);
+
+    ctx.logger.info(
+      `Built dashboard for user ${input.userId}: ${accounts.length} accounts`
+    );
+
+    return {
+      accounts: accounts.map((a) => ({
+        accountId: a.accountId,
+        bankName: a.bankName,
+        accountNumber: a.accountNumber,
+        accountType: a.accountType,
+        balance: a.balance,
+        currency: a.currency,
+        lastUpdated: a.lastUpdated,
+      })),
+      creditHealth,
+    };
   }
 }
