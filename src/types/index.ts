@@ -64,6 +64,10 @@ export interface Application {
   loanAmount: number;
   status: 'pending' | 'approved' | 'rejected' | 'exception';
   createdAt: string;
+  /** 'joint' applications require consent from every applicant before data can be pulled. */
+  applicationType?: 'single' | 'joint';
+  /** userIds of co-applicants on a joint application. */
+  coApplicantUserIds?: string[];
   serviceabilityResult?: ServiceabilityResult;
   variances?: VarianceFlag[];
   reviewerNote?: string;

@@ -1,4 +1,4 @@
-import { ToolDecorator as Tool, ExecutionContext, z } from '@nitrostack/core';
+import { ToolDecorator as Tool, Widget, ExecutionContext, z } from '@nitrostack/core';
 import { mockApplications } from '../data/mock.js';
 
 export class AuthorityTools {
@@ -9,7 +9,7 @@ export class AuthorityTools {
   @Tool({
     name: 'authority_list_applications',
     description:
-      'List loan applications for a bank, optionally filtered by status (pending/approved/rejected/exception).',
+      'List loan applications for a bank, optionally filtered by status (pending/approved/rejected/exception). Each application includes flaggedVariances describing exactly why it was flagged (a declared-vs-verified mismatch). When explaining an exception, quote flaggedVariances — do NOT infer a reason from the loan amounts.',
     inputSchema: z.object({
       bankId: z.string().describe('Bank identifier'),
       status: z
@@ -18,6 +18,7 @@ export class AuthorityTools {
         .describe('Filter by application status'),
     }),
   })
+  @Widget('authority-dashboard')
   async authorityListApplications(
     input: {
       bankId: string;
@@ -37,16 +38,29 @@ export class AuthorityTools {
       `Listed ${applications.length} applications for bank ${input.bankId}${input.status ? ` with status ${input.status}` : ''}`
     );
 
-    return applications.map((app) => ({
-      applicationId: app.applicationId,
-      applicantName: app.applicantName,
-      loanAmount: app.loanAmount,
-      status: app.status,
-      createdAt: app.createdAt,
-      eligibleLoanAmount: app.serviceabilityResult?.eligibleLoanAmount || 0,
-      qualifies: app.serviceabilityResult?.qualifies || false,
-      varianceCount: (app.variances || []).filter((v) => v.flagged).length,
-    }));
+    return {
+      applications: applications.map((app) => ({
+        applicationId: app.applicationId,
+        applicantName: app.applicantName,
+        loanAmount: app.loanAmount,
+        status: app.status,
+        createdAt: app.createdAt,
+        eligibleLoanAmount: app.serviceabilityResult?.eligibleLoanAmount || 0,
+        qualifies: app.serviceabilityResult?.qualifies || false,
+        varianceCount: (app.variances || []).filter((v) => v.flagged).length,
+        // Ship the actual flagged variances, not just a count. With only a count the
+        // model has to guess WHY an application was flagged and will invent a reason.
+        flaggedVariances: (app.variances || [])
+          .filter((v) => v.flagged)
+          .map((v) => ({
+            fieldName: v.fieldName,
+            declaredValue: v.declaredValue,
+            verifiedValue: v.verifiedValue,
+            variancePercent: v.variancePercent,
+            summary: `${v.fieldName}: declared ${v.declaredValue}, verified ${v.verifiedValue} (${v.variancePercent}% variance)`,
+          })),
+      })),
+    };
   }
 
   /**

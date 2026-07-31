@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import { useTheme, useWidgetSDK } from '@nitrostack/widgets';
 
 export const dynamic = 'force-dynamic';
@@ -29,36 +30,74 @@ interface DashboardData {
   creditHealth?: CreditHealth;
 }
 
+/**
+ * Sample data for styling this widget standalone at
+ * http://localhost:3001/customer-dashboard?preview=1
+ *
+ * Only ever used when ?preview=1 is in the URL, so a real host that fails to send
+ * data still shows the loading state rather than silently displaying fake numbers.
+ */
+const PREVIEW_DATA: DashboardData = {
+  accounts: [
+    {
+      accountId: 'acc_001',
+      bankName: 'State Bank of India',
+      accountNumber: '1234567890',
+      accountType: 'savings',
+      balance: 250000,
+      currency: 'INR',
+      lastUpdated: new Date().toISOString(),
+    },
+    {
+      accountId: 'acc_002',
+      bankName: 'HDFC Bank',
+      accountNumber: '0987654321',
+      accountType: 'current',
+      balance: 500000,
+      currency: 'INR',
+      lastUpdated: new Date().toISOString(),
+    },
+  ],
+  creditHealth: {
+    userId: 'user_001',
+    creditScore: 745,
+    healthLabel: 'Good',
+    liabilitiesCount: 2,
+    totalOutstanding: 2150000,
+    defaultHistory: false,
+    lastUpdated: new Date().toISOString(),
+  },
+};
+
 export default function CustomerDashboard() {
   const theme = useTheme();
   const { isReady, getToolOutput } = useWidgetSDK();
 
-  const data = getToolOutput<DashboardData>();
+  // Read the flag after mount so server and client agree on the first render.
+  const [isPreview, setIsPreview] = useState(false);
+  useEffect(() => {
+    setIsPreview(new URLSearchParams(window.location.search).has('preview'));
+  }, []);
 
-  if (!isReady) {
-    return (
-      <div
-        style={{
-          padding: '24px',
-          textAlign: 'center',
-          color: theme === 'dark' ? '#fff' : '#000',
-        }}
-      >
-        Initializing...
-      </div>
-    );
-  }
+  const data = getToolOutput<DashboardData>() ?? (isPreview ? PREVIEW_DATA : undefined);
 
+  // Render as soon as data arrives — don't block on the `isReady` handshake, which
+  // may never flip in some hosts and would leave the widget stuck on a splash.
   if (!data) {
+    // These states must stay legible on BOTH light and dark host backgrounds, so
+    // they paint their own background instead of inheriting a transparent one.
     return (
       <div
         style={{
           padding: '24px',
           textAlign: 'center',
-          color: theme === 'dark' ? '#fff' : '#000',
+          background: '#1f2937',
+          color: '#ffffff',
+          borderRadius: '12px',
+          fontFamily: 'system-ui, -apple-system, sans-serif',
         }}
       >
-        Loading dashboard...
+        {isReady ? 'Loading dashboard…' : 'Connecting to host…'}
       </div>
     );
   }
