@@ -8,6 +8,13 @@ import {
   mockApplications,
   mockUsers,
 } from '../data/mock.js';
+import type { FiType } from '../types/index.js';
+import {
+  guardDataAccess,
+  evaluateGateForBank,
+  recordAudit,
+  applicantsForApplication,
+} from '../consent/consent.gate.js';
 
 export class CustomerTools {
   /**
@@ -77,6 +84,23 @@ export class CustomerTools {
     const account = mockAccounts.get(input.accountId);
     if (!account) {
       throw new Error(`Account ${input.accountId} not found`);
+    }
+
+    // CONSENT GATE. Account data is released per-FIP: an approved SBI consent
+    // authorises SBI data only. No consent, no data — the refusal is returned in
+    // place of the account, never alongside it.
+    const blocked = guardDataAccess(
+      account.userId,
+      'fetch_account_data',
+      ['DEPOSIT'],
+      undefined,
+      account.bankId
+    );
+    if (blocked) {
+      ctx.logger.warn(
+        `BLOCKED fetch_account_data ${input.accountId}: ${blocked.status}`
+      );
+      return { ...blocked, accountId: input.accountId, bankId: account.bankId };
     }
 
     // TODO: Replace with real AA provider call
@@ -250,6 +274,19 @@ export class CustomerTools {
     input: { userId: string; bureau?: 'cibil' | 'experian' | 'crif' },
     ctx: ExecutionContext
   ) {
+    // CONSENT GATE. Liability data requires LOAN scope — a DEPOSIT-only consent
+    // does not authorise it, which surfaces as SCOPE_VIOLATION rather than a
+    // generic denial.
+    const blocked = guardDataAccess(input.userId, 'fetch_liabilities_bureau', [
+      'LOAN',
+    ]);
+    if (blocked) {
+      ctx.logger.warn(
+        `BLOCKED fetch_liabilities_bureau ${input.userId}: ${blocked.status}`
+      );
+      return blocked;
+    }
+
     const liabilities = Array.from(mockLiabilities.values()).filter(
       (l) => l.userId === input.userId
     );
@@ -439,17 +476,57 @@ export class CustomerTools {
   })
   @Widget('customer-dashboard')
   async getCustomerDashboard(input: { userId: string }, ctx: ExecutionContext) {
-    const accounts = Array.from(mockAccounts.values()).filter(
+    const allAccounts = Array.from(mockAccounts.values()).filter(
       (a) => a.userId === input.userId
     );
-    const creditHealth = mockCreditHealth.get(input.userId);
+
+    // CONSENT GATE, applied per institution. Rather than all-or-nothing, we
+    // release exactly the accounts the customer consented to and report the rest
+    // as withheld — mirroring how AA consent is granted FIP by FIP.
+    const released: typeof allAccounts = [];
+    const withheld: {
+      bankName: string;
+      bankId: string;
+      status: string;
+      reason: string;
+    }[] = [];
+
+    for (const a of allAccounts) {
+      const gate = evaluateGateForBank(input.userId, a.bankId, ['DEPOSIT']);
+      if (gate.allowed) {
+        released.push(a);
+      } else {
+        withheld.push({
+          bankName: a.bankName,
+          bankId: a.bankId,
+          status: gate.status,
+          reason: gate.reason,
+        });
+      }
+    }
+
+    recordAudit({
+      event: released.length > 0 ? 'DATA_ACCESS_GRANTED' : 'DATA_ACCESS_BLOCKED',
+      userId: input.userId,
+      actor: 'get_customer_dashboard',
+      fiTypes: ['DEPOSIT'],
+      outcome: released.length > 0 ? 'ALLOWED' : 'BLOCKED',
+      reason: `Released ${released.length} of ${allAccounts.length} account(s); ${withheld.length} withheld for want of consent.`,
+    });
+
+    // Credit health is derived from bureau/liability data, so it needs LOAN scope.
+    const creditGate = guardDataAccess(
+      input.userId,
+      'get_customer_dashboard:creditHealth',
+      ['LOAN']
+    );
 
     ctx.logger.info(
-      `Built dashboard for user ${input.userId}: ${accounts.length} accounts`
+      `Dashboard for ${input.userId}: ${released.length} released, ${withheld.length} withheld`
     );
 
     return {
-      accounts: accounts.map((a) => ({
+      accounts: released.map((a) => ({
         accountId: a.accountId,
         bankName: a.bankName,
         accountNumber: a.accountNumber,
@@ -458,7 +535,219 @@ export class CustomerTools {
         currency: a.currency,
         lastUpdated: a.lastUpdated,
       })),
-      creditHealth,
+      creditHealth: creditGate ? undefined : mockCreditHealth.get(input.userId),
+      consent: {
+        accountsReleased: released.length,
+        accountsWithheld: withheld.length,
+        withheld,
+        creditHealthBlocked: creditGate ? creditGate.status : null,
+      },
+    };
+  }
+
+  /**
+   * TOOL 10: request_customer_consent
+   * FIU-side: the lending bank raises an AA consent request against every
+   * applicant on the application. Nothing is readable until each one approves.
+   */
+  @Tool({
+    name: 'request_customer_consent',
+    description:
+      "Raise an RBI Account Aggregator consent request against every applicant on a loan application. This is the bank/FIU-side trigger: it specifies the FI type scope, purpose and duration, and puts each applicant's consent into PENDING until they approve in their AA app. Data tools stay blocked until then.",
+    inputSchema: z.object({
+      applicationId: z
+        .string()
+        .describe('Loan application the consent is being raised for (e.g., app_001)'),
+      bankId: z
+        .string()
+        .describe('The FIP to request data from (e.g., sbi, hdfc, icici)'),
+      fiTypes: z
+        .array(
+          z.enum([
+            'DEPOSIT',
+            'TERM_DEPOSIT',
+            'RECURRING_DEPOSIT',
+            'LOAN',
+            'CREDIT_CARD',
+          ])
+        )
+        .optional()
+        .describe('FI types to request. Defaults to DEPOSIT + LOAN for underwriting.'),
+      purpose: z
+        .string()
+        .optional()
+        .describe('Purpose shown to the customer. Defaults to loan eligibility assessment.'),
+      durationDays: z
+        .number()
+        .optional()
+        .describe('How long the consent stays valid. Defaults to 90 days.'),
+    }),
+  })
+  async requestCustomerConsent(
+    input: {
+      applicationId: string;
+      bankId: string;
+      fiTypes?: FiType[];
+      purpose?: string;
+      durationDays?: number;
+    },
+    ctx: ExecutionContext
+  ) {
+    const application = mockApplications.get(input.applicationId);
+    if (!application) {
+      throw new Error(`Application ${input.applicationId} not found`);
+    }
+
+    const bank = SUPPORTED_BANKS.find((b) => b.bankId === input.bankId);
+    if (!bank) {
+      throw new Error(`Bank ${input.bankId} not supported`);
+    }
+
+    const fiTypes: FiType[] = input.fiTypes ?? ['DEPOSIT', 'LOAN'];
+    const purpose = input.purpose ?? 'Loan eligibility assessment';
+    const durationDays = input.durationDays ?? 90;
+    const applicantIds = applicantsForApplication(input.applicationId);
+
+    // TODO: Replace with real AA consent request
+    // await setuClient.createConsent({ fiTypes, purpose, dataLife: durationDays })
+
+    const raised = applicantIds.map((userId) => {
+      const consentId = `consent_${Date.now()}_${userId}`;
+      const now = new Date();
+      mockConsents.set(consentId, {
+        consentId,
+        userId,
+        bankId: input.bankId,
+        status: 'pending',
+        consentUrl: `https://aa.${bank.aaProvider}.co/consent/${consentId}`,
+        aaProvider: bank.aaProvider,
+        createdAt: now.toISOString(),
+        expiresAt: new Date(
+          now.getTime() + durationDays * 24 * 60 * 60 * 1000
+        ).toISOString(),
+        fiTypes,
+        purpose,
+        purposeCode: '102',
+        applicationId: input.applicationId,
+        requestedBy: application.bankId,
+        requestedAt: now.toISOString(),
+      });
+
+      recordAudit({
+        event: 'CONSENT_REQUESTED',
+        userId,
+        applicationId: input.applicationId,
+        consentId,
+        actor: 'request_customer_consent',
+        fiTypes,
+        outcome: 'BLOCKED',
+        reason: `Consent requested from ${mockUsers.get(userId)?.name ?? userId} for ${bank.bankName} covering ${fiTypes.join(', ')}. Awaiting approval.`,
+      });
+
+      return {
+        consentId,
+        userId,
+        applicantName: mockUsers.get(userId)?.name ?? userId,
+        status: 'pending' as const,
+        consentUrl: `https://aa.${bank.aaProvider}.co/consent/${consentId}`,
+      };
+    });
+
+    ctx.logger.info(
+      `Consent requested for ${input.applicationId} at ${bank.bankName}: ${raised.length} applicant(s)`
+    );
+
+    return {
+      applicationId: input.applicationId,
+      bankId: input.bankId,
+      bankName: bank.bankName,
+      aaProvider: bank.aaProvider,
+      fiTypes,
+      purpose,
+      purposeCode: '102',
+      durationDays,
+      requestedFrom: raised,
+      allPartiesConsented: false,
+      dataAccessible: false,
+      nextAction:
+        'Each applicant must approve in their AA app. Until then every data tool returns CONSENT_PENDING.',
+    };
+  }
+
+  /**
+   * TOOL 11: approve_consent
+   * Customer-side: simulates the applicant approving the request inside their
+   * AA app. This is the only thing that opens the gate.
+   */
+  @Tool({
+    name: 'approve_consent',
+    description:
+      "Simulate a customer approving (or rejecting) a pending AA consent in their Account Aggregator app. This is the customer-side action that opens the data gate. Use decision='rejected' to demonstrate a refusal.",
+    inputSchema: z.object({
+      userId: z.string().describe('The applicant approving (e.g., user_001)'),
+      bankId: z
+        .string()
+        .optional()
+        .describe('Approve only this FIP. Omit to approve all of this user\'s pending consents.'),
+      decision: z
+        .enum(['approved', 'rejected'])
+        .optional()
+        .describe('Defaults to approved.'),
+    }),
+  })
+  async approveConsent(
+    input: { userId: string; bankId?: string; decision?: 'approved' | 'rejected' },
+    ctx: ExecutionContext
+  ) {
+    const decision = input.decision ?? 'approved';
+    const pending = Array.from(mockConsents.values()).filter(
+      (c) =>
+        c.userId === input.userId &&
+        c.status === 'pending' &&
+        (!input.bankId || c.bankId === input.bankId)
+    );
+
+    if (pending.length === 0) {
+      return {
+        userId: input.userId,
+        updated: 0,
+        message: `No pending consent found for ${mockUsers.get(input.userId)?.name ?? input.userId}${input.bankId ? ` at ${input.bankId.toUpperCase()}` : ''}.`,
+      };
+    }
+
+    for (const c of pending) {
+      c.status = decision;
+      recordAudit({
+        event: decision === 'approved' ? 'CONSENT_APPROVED' : 'CONSENT_REJECTED',
+        userId: input.userId,
+        applicationId: c.applicationId,
+        consentId: c.consentId,
+        actor: 'approve_consent',
+        fiTypes: c.fiTypes,
+        outcome: decision === 'approved' ? 'ALLOWED' : 'BLOCKED',
+        reason: `${mockUsers.get(input.userId)?.name ?? input.userId} ${decision} the ${c.bankId.toUpperCase()} consent in their AA app.`,
+      });
+    }
+
+    ctx.logger.info(
+      `${input.userId} ${decision} ${pending.length} consent(s)`
+    );
+
+    return {
+      userId: input.userId,
+      applicantName: mockUsers.get(input.userId)?.name ?? input.userId,
+      decision,
+      updated: pending.length,
+      consents: pending.map((c) => ({
+        consentId: c.consentId,
+        bankId: c.bankId,
+        status: c.status,
+        fiTypes: c.fiTypes,
+      })),
+      message:
+        decision === 'approved'
+          ? `Consent granted. Data tools for ${pending.map((c) => c.bankId.toUpperCase()).join(', ')} are now unblocked.`
+          : 'Consent refused. Data remains blocked.',
     };
   }
 }
