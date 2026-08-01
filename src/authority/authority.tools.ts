@@ -1,5 +1,6 @@
 import { ToolDecorator as Tool, Widget, ExecutionContext, z } from '@nitrostack/core';
-import { mockApplications } from '../data/mock.js';
+import { mockApplications, mockConsents, mockUsers } from '../data/mock.js';
+import { consentAuditLog } from '../consent/consent.gate.js';
 
 export class AuthorityTools {
   /**
@@ -150,6 +151,69 @@ export class AuthorityTools {
       reviewerNote: application.reviewerNote || null,
       reviewedAt: application.reviewedAt || null,
       flaggedVariances: (application.variances || []).filter((v) => v.flagged),
+    };
+  }
+
+  /**
+   * TOOL 4: get_consent_audit_log
+   * Regulator-facing evidence trail: every consent request and every data-access
+   * attempt, including the ones that were refused.
+   */
+  @Tool({
+    name: 'get_consent_audit_log',
+    description:
+      'Retrieve the consent audit trail: who requested which data, when, under what scope, and whether it was allowed or blocked. This is the regulator-facing evidence that the consent gate was actually enforced — including refused attempts. Optionally filter by applicant or application.',
+    inputSchema: z.object({
+      userId: z.string().optional().describe('Filter to one applicant'),
+      applicationId: z.string().optional().describe('Filter to one application'),
+      blockedOnly: z
+        .boolean()
+        .optional()
+        .describe('Show only refused access attempts'),
+    }),
+  })
+  async getConsentAuditLog(
+    input: { userId?: string; applicationId?: string; blockedOnly?: boolean },
+    ctx: ExecutionContext
+  ) {
+    let entries = [...consentAuditLog];
+
+    if (input.userId) entries = entries.filter((e) => e.userId === input.userId);
+    if (input.applicationId)
+      entries = entries.filter((e) => e.applicationId === input.applicationId);
+    if (input.blockedOnly)
+      entries = entries.filter((e) => e.outcome === 'BLOCKED');
+
+    // Current standing consents, so the log can be read against live state.
+    const standing = Array.from(mockConsents.values())
+      .filter((c) => !input.userId || c.userId === input.userId)
+      .map((c) => ({
+        consentId: c.consentId,
+        applicantName: mockUsers.get(c.userId)?.name ?? c.userId,
+        bankId: c.bankId,
+        status: c.status,
+        fiTypes: c.fiTypes ?? ['DEPOSIT'],
+        purpose: c.purpose ?? null,
+        expiresAt: c.expiresAt,
+      }));
+
+    ctx.logger.info(`Consent audit log: ${entries.length} entries returned`);
+
+    return {
+      totalEntries: entries.length,
+      blockedAttempts: entries.filter((e) => e.outcome === 'BLOCKED').length,
+      grantedAccesses: entries.filter((e) => e.outcome === 'ALLOWED').length,
+      entries: entries.map((e) => ({
+        entryId: e.entryId,
+        timestamp: e.timestamp,
+        event: e.event,
+        applicantName: mockUsers.get(e.userId)?.name ?? e.userId,
+        actor: e.actor,
+        fiTypes: e.fiTypes ?? [],
+        outcome: e.outcome,
+        reason: e.reason,
+      })),
+      standingConsents: standing,
     };
   }
 }

@@ -10,6 +10,13 @@ export interface Account {
   lastUpdated: string; // ISO timestamp
 }
 
+/**
+ * Financial Information types, mirroring the RBI Account Aggregator FI type
+ * taxonomy. A consent grants access to specific FI types only — asking for data
+ * outside the granted scope is a scope violation, not merely a missing consent.
+ */
+export type FiType = 'DEPOSIT' | 'TERM_DEPOSIT' | 'RECURRING_DEPOSIT' | 'LOAN' | 'CREDIT_CARD';
+
 export interface Consent {
   consentId: string;
   userId: string;
@@ -19,6 +26,41 @@ export interface Consent {
   aaProvider: 'setu' | 'finvu' | 'onemoney';
   createdAt: string;
   expiresAt: string;
+  /** FI types this consent grants access to. Absent = legacy consent, treated as DEPOSIT only. */
+  fiTypes?: FiType[];
+  /** Human-readable purpose shown to the customer in their AA app. */
+  purpose?: string;
+  /** RBI purpose code (101 = personal finance management, 102 = lending). */
+  purposeCode?: string;
+  /** The application this consent was raised for. */
+  applicationId?: string;
+  /** Who raised the request (the FIU — i.e. the lending bank). */
+  requestedBy?: string;
+  requestedAt?: string;
+}
+
+/**
+ * Append-only audit trail of every consent request and every data-access attempt.
+ * This is the regulator-facing evidence trail: who asked for what, when, under
+ * which consent, and whether it was allowed or refused.
+ */
+export interface ConsentAuditEntry {
+  entryId: string;
+  timestamp: string;
+  event:
+    | 'CONSENT_REQUESTED'
+    | 'CONSENT_APPROVED'
+    | 'CONSENT_REJECTED'
+    | 'DATA_ACCESS_GRANTED'
+    | 'DATA_ACCESS_BLOCKED';
+  userId: string;
+  applicationId?: string;
+  consentId?: string;
+  /** Which tool triggered this entry. */
+  actor: string;
+  fiTypes?: FiType[];
+  outcome: 'ALLOWED' | 'BLOCKED';
+  reason: string;
 }
 
 export interface Liability {

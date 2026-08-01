@@ -25,9 +25,24 @@ interface CreditHealth {
   lastUpdated: string;
 }
 
+interface WithheldAccount {
+  bankName: string;
+  bankId: string;
+  status: string;
+  reason: string;
+}
+
+interface ConsentSummary {
+  accountsReleased: number;
+  accountsWithheld: number;
+  withheld: WithheldAccount[];
+  creditHealthBlocked: string | null;
+}
+
 interface DashboardData {
   accounts?: Account[];
   creditHealth?: CreditHealth;
+  consent?: ConsentSummary;
 }
 
 /**
@@ -162,6 +177,49 @@ export default function CustomerDashboard() {
       <h1 style={{ margin: '0 0 24px 0', fontSize: '28px', fontWeight: 'bold' }}>
         💰 Customer Dashboard
       </h1>
+
+      {/* Consent gate. Withheld institutions are shown explicitly rather than
+          silently omitted — the customer and the underwriter both need to see
+          that data is missing because consent is missing, not because it doesn't exist. */}
+      {data.consent && data.consent.accountsWithheld > 0 && (
+        <div
+          style={{
+            background: isDark ? 'rgba(245,158,11,0.12)' : '#fffbeb',
+            border: '1px solid #f59e0b',
+            borderRadius: '12px',
+            padding: '16px',
+            marginBottom: '24px',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              marginBottom: '8px',
+              fontWeight: 700,
+              color: '#f59e0b',
+            }}
+          >
+            <span style={{ fontSize: '18px' }}>🔒</span>
+            {data.consent.accountsWithheld} account
+            {data.consent.accountsWithheld > 1 ? 's' : ''} withheld — consent required
+          </div>
+          {data.consent.withheld.map((w) => (
+            <div
+              key={w.bankId}
+              style={{ fontSize: '13px', color: mutedColor, marginTop: '6px' }}
+            >
+              <strong style={{ color: textColor }}>{w.bankName}</strong> — {w.reason}
+            </div>
+          ))}
+          <div style={{ fontSize: '12px', color: mutedColor, marginTop: '10px' }}>
+            Released {data.consent.accountsReleased} of{' '}
+            {data.consent.accountsReleased + data.consent.accountsWithheld} linked
+            accounts under active Account Aggregator consent.
+          </div>
+        </div>
+      )}
 
       {/* Credit Health Card */}
       {creditHealth && (

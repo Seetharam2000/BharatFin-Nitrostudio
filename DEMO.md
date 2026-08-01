@@ -26,6 +26,58 @@ on application `app_001` at SBI.
 
 ---
 
+## The consent-enforcement flow (NEW — lead with this)
+
+This is the sequence a bank judge recognises, because it mirrors real AA:
+**Request → Pending → Blocked → Approved → Data released.**
+
+### A. The bank raises a consent request
+> "Raise a consent request for application app_001 at axis."
+
+`request_customer_consent` — fires an AA request to **both** applicants with FI scope
+(DEPOSIT + LOAN), purpose code 102, 90-day life. Returns `dataAccessible: false`.
+
+### B. Prove the gate is real — try to take the data anyway
+> "Fetch account data for acc_002."
+
+Returns **`CONSENT_PENDING`**, `dataReleased: false`, and **no financial fields at all**.
+
+> *"This is the part that matters. The consent check isn't a separate advisory tool you
+> can skip — the gate lives inside the data tool. There is no code path that returns
+> Rajesh's HDFC balance without his approval."*
+
+### C. Partial release — consent is per-institution
+> "Show me the dashboard for user_001."
+
+The widget shows **SBI released, HDFC withheld** with an amber consent banner.
+
+> *"Consent under AA is granted institution by institution. He approved SBI, not HDFC —
+> so we show SBI and withhold HDFC. Not all-or-nothing. Exactly what he agreed to."*
+
+### D. Customer approves in their AA app
+> "Approve consent for user_001 at hdfc."
+
+### E. Data now flows
+> "Show me the dashboard for user_001 again."
+
+Both accounts appear, banner gone.
+
+### F. The regulator's evidence trail
+> "Show me the consent audit log."
+
+Every request, approval, and **refused** access attempt — with reasons.
+
+> *"Banks don't just need the data. They need to prove to their risk committee and to
+> the regulator that they never touched data they weren't entitled to. Every refusal is
+> logged, not just every success."*
+
+**Other failure modes you can show on demand:**
+- `fetch_liabilities_bureau` for `user_003` → `CONSENT_MISSING` (no consent exists)
+- A DEPOSIT-only consent asked for LOAN data → `SCOPE_VIOLATION`
+- An expired consent → `CONSENT_EXPIRED`
+
+---
+
 ## The 5-step chat flow
 
 Type these into the Studio chat one at a time. Let the AI chain the tools itself —

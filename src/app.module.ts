@@ -1,8 +1,8 @@
 import { McpApp, Module, ConfigModule } from '@nitrostack/core';
-import { CalculatorModule } from './modules/calculator/calculator.module.js';
 import { SystemHealthCheck } from './health/system.health.js';
 import { CustomerModule } from './customer/customer.module.js';
 import { AuthorityModule } from './authority/authority.module.js';
+import { BillingModule } from './modules/billing/billing.module.js';
 
 /**
  * Root Application Module
@@ -13,7 +13,7 @@ import { AuthorityModule } from './authority/authority.module.js';
 @McpApp({
   module: AppModule,
   server: {
-    name: 'calculator-server',
+    name: 'bharatfin-server',
     version: '1.0.0'
   },
   logging: {
@@ -25,9 +25,9 @@ import { AuthorityModule } from './authority/authority.module.js';
   description: 'Root application module',
   imports: [
     ConfigModule.forRoot(),
-    CalculatorModule,
     CustomerModule,
-    AuthorityModule
+    AuthorityModule,
+    BillingModule
   ],
   providers: [
     // Health Checks
